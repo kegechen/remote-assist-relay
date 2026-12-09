@@ -85,11 +85,16 @@ jobs:
         run: |
           set -euo pipefail
           tag="$RELEASE_TAG"
-          # 6 条矩阵腿并发、release 只该建一次：先到的那条建，其余命中已存在后直接上传。
-          # 两条腿同时判定「不存在」再同时 create 时，后一条会 422，忽略即可——上传是幂等的。
+          # 6 条矩阵腿并发、release 只该建一次。并发 create 的 422 属于预期竞态
+          # （先到者已建好，直接上传即可），只放行这一种错误；其余失败照常让这条腿红。
           # 每条腿传的是不同文件名的产物，互相覆盖不到；--clobber 只为重跑幂等。
-          gh release create "$tag" --title "$tag" \
-            --notes "relay binaries built from ${SOURCE_REPO} at ${tag}" >/dev/null 2>&1 || true
+          if ! err="$(gh release create "$tag" --title "$tag" \
+            --notes "relay binaries built from ${SOURCE_REPO} at ${tag}" 2>&1)"; then
+            case "$err" in
+              *already_exists*|*"already exists"*) ;;
+              *) printf '%s\n' "$err" >&2; exit 1 ;;
+            esac
+          fi
           gh release upload "$tag" dist/* --clobber
         shell: bash
 
