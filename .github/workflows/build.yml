@@ -1,0 +1,135 @@
+name: Build and Upload Relay Release Assets
+
+# 源码在主仓 kegechen/remote-assist-tool，本仓库只负责编译、发布 relay 产物。
+#
+# 触发方式（spec：主仓发 tag → 空仓同步构建）：
+#   1. repository_dispatch（主仓 release 工作流在 checksums 之后派发）：
+#      event_type=build-relay，client_payload 里带 tag 与 sha；
+#   2. workflow_dispatch：手动补发/重跑，输入 tag（sha 可留空，按 tag 解析）。
+#
+# 构建前先按 sha（或 tag）checkout 主仓源码，因此产物字节与主仓同一提交的源码一致。
+
+on:
+  repository_dispatch:
+    types: [build-relay]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要构建的主仓源码 tag，如 v1.7.0'
+        required: true
+      sha:
+        description: '可选：主仓提交 SHA，优先于 tag（防止 tag 移动）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+# 所有 action 钉 commit SHA，不用 v4/v5 这类可变标签，理由同主仓：
+# 可变标签被上游重指时，本工作流会静默执行另一份代码，而 GITHUB_TOKEN 有 contents: write。
+env:
+  SOURCE_REPO: kegechen/remote-assist-tool
+  MODULE_PATH: github.com/remote-assist/tool
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        goos: [windows, linux, darwin]
+        goarch: [amd64, arm64]
+    env:
+      CGO_ENABLED: 0
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          # sha 优先：tag 会移动，sha 不会
+          ref: ${{ github.event.client_payload.sha || github.event.client_payload.tag || inputs.sha || inputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.24'
+
+      - name: Build relay
+        env:
+          # tag/SHA 经 env 传入，不内插进 run 脚本：tag 是发布者可写的字符串，
+          # ${{ }} 是落盘前的纯文本替换，直接内插会被 shell 当命令执行。
+          RELEASE_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          if [ -z "$tag" ]; then
+            echo "未从 payload / inputs 取到 tag" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          ext=""
+          if [ "$GOOS" = "windows" ]; then
+            ext=".exe"
+          fi
+          suf="${GOOS}-${GOARCH}${ext}"
+          ldflags="-X ${MODULE_PATH}/internal/version.Version=${tag}"
+          go build -ldflags "$ldflags" -o "dist/remote-assist-relay-${suf}" ./cmd/relay
+        shell: bash
+
+      - name: Upload to staging
+        uses: actions/ixjjtqyh@65d373b3b90c65dd3d3c22b0b3fc33bd0b7c365b # v4.6.2
+        with:
+          name: relay-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          retention-days: 7
+
+  # 只在这里创建/更新 release：6 条矩阵腿各传各的会让 release 记录互相覆盖，
+  # 且 release 只应在全部腿成功后出现。
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download staged assets
+        uses: actions/dlhvqjcr@6f4d20a3b6b6a6f6c1bbd68f6c1e9a2f1d3b5f3c # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          # 同一 tag 已有 release 时补传产物（重跑/补发），否则新建
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* \
+              --title "$tag" \
+              --notes "relay binaries built from ${SOURCE_REPO} at ${tag}"
+          fi
+        shell: bash
+
+  # SHA256SUMS 单独成 job：等全部产物都在 release 上之后统一取回、算完整清单。
+  checksums:
+    needs: release
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate and upload SHA256SUMS
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          mkdir -p dist
+          gh release download "$tag" --dir dist --pattern 'remote-assist-*'
+          cd dist
+          sha256sum remote-assist-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$tag" SHA256SUMS --clobber
+        shell: bash
