@@ -17,7 +17,7 @@ Grab the asset for your platform from the [latest release](https://github.com/ke
 
 | Platform | amd64 | arm64 |
 |---|---|---|
-| Windows | `remote-assist-relay-windows-amd64.exe` | `remote-assist-relay-windows-arm64.exe` |
+| Windows | `remote-assist-relay-windows-amd64.exe` | — |
 | Linux | `remote-assist-relay-linux-amd64` | `remote-assist-relay-linux-arm64` |
 | macOS | `remote-assist-relay-darwin-amd64` | `remote-assist-relay-darwin-arm64` |
 

@@ -16,7 +16,7 @@ relay 负责签发协助码、配对会话、转发加密的工具通道，并�
 
 | 平台 | amd64 | arm64 |
 |---|---|---|
-| Windows | `remote-assist-relay-windows-amd64.exe` | `remote-assist-relay-windows-arm64.exe` |
+| Windows | `remote-assist-relay-windows-amd64.exe` | — |
 | Linux | `remote-assist-relay-linux-amd64` | `remote-assist-relay-linux-arm64` |
 | macOS | `remote-assist-relay-darwin-amd64` | `remote-assist-relay-darwin-arm64` |
 
